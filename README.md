@@ -14,6 +14,7 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 | `modules/security-baseline` | Enabled (`enable_security_baseline = true`) | Account-level `aws_s3_account_public_access_block`, regional `aws_ebs_encryption_by_default` (plus optional custom default KMS key), VPC Flow Logs (`aws_flow_log`) delivered into a KMS-encrypted CloudWatch Log Group with a dedicated IAM role, opt-in `aws_guardduty_detector` (`enable_guardduty = false`), and opt-in AWS Security Hub (`enable_security_hub = false`) subscribing only to **AWS Foundational Security Best Practices v1.0.0** (`enable_default_standards = false`, avoiding the deprecated CIS benchmark). |
 | `modules/ssm-patching` | Enabled (`enable_ssm_patching = true`) | `aws_ssm_patch_baseline`, `aws_ssm_patch_group`, `aws_ssm_maintenance_window`, tag-based `aws_ssm_maintenance_window_target`, `aws_ssm_maintenance_window_task` invoking `AWS-RunPatchBaseline`, and a least-privilege IAM service role scoped to `AWS-RunPatchBaseline` and instances matching the configured tag key/values. |
 | `modules/github-actions-oidc` | Enabled (`enable_github_actions_oidc = true`) | `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com` and a single IAM role whose trust policy restricts `token.actions.githubusercontent.com:aud` to `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` to one validated `owner/repo` input. Org-wide and account-wide wildcards are rejected by variable validation. |
+| `modules/budgets` | Standalone (not wired into the root module) | `aws_budgets_budget` monthly `COST` budget with warning and critical `ACTUAL` `PERCENTAGE` notifications published to an `aws_sns_topic` whose policy only lets `budgets.amazonaws.com` publish (scoped by `aws:SourceAccount` and `aws:SourceArn`), one email `aws_sns_topic_subscription` per `alert_emails` entry, and an opt-in (`enable_actions = false`) `aws_budgets_budget_action` that attaches a module-created deny-all `aws_iam_policy` to one IAM role, user, or group at 100% of the budget. |
 
 ## What This Baseline Does Not Do
 
@@ -33,9 +34,11 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 ├── variables.tf
 ├── versions.tf
 ├── examples/
-│   └── basic-account/
+│   ├── basic-account/
+│   └── budgets/
 ├── modules/
 │   ├── aws-config/
+│   ├── budgets/
 │   ├── github-actions-oidc/
 │   ├── security-baseline/
 │   └── ssm-patching/
@@ -178,6 +181,43 @@ When deploying this baseline across more than one region in the same AWS account
 | `github_permissions_boundary_arn` | `string` | `null` | Optional IAM permissions boundary policy ARN for the OIDC role. |
 | `github_managed_policy_arns` | `set(string)` | `[]` | Optional set of IAM managed policy ARNs attached to the OIDC role. |
 
+### Budgets (Standalone Module)
+
+`modules/budgets` is not wired into the root module. Call it directly to create a monthly cost budget that publishes notifications to an SNS topic fanned out to email subscribers. See [`examples/budgets/`](examples/budgets/) for a runnable configuration.
+
+```hcl
+module "budgets" {
+  source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/budgets?ref=v1.0.0"
+
+  monthly_limit     = 500
+  warning_threshold = 80
+  alert_emails      = ["finops@example.com"]
+}
+```
+
+Notifications are sent when **actual** spend exceeds `warning_threshold`% (warning) and 100% (critical) of `monthly_limit`. Each address in `alert_emails` receives an SNS confirmation email and must confirm the subscription before alerts are delivered.
+
+Set `enable_actions = true` (with `action_target_arn` and `action_execution_role_arn`) to enforce the budget instead of only alerting: once actual spend reaches 100%, AWS Budgets automatically attaches a module-created deny-all IAM policy to the target IAM role, user, or group, which then loses all access until another principal detaches the policy. The execution role is not created by the module; it must trust `budgets.amazonaws.com` and allow AWS Budgets to attach and detach the policy on the target and to call the AWS Budgets actions API (see [Configuring budget actions](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-controls.html)).
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name_prefix` | `string` | `"devsecops-baseline"` | Prefix applied to the SNS topic, budget, and IAM policy names (3-32 lowercase alphanumeric/hyphen chars). |
+| `monthly_limit` | `number` | _required_ | Monthly cost limit, in units of `currency` (must be greater than 0). |
+| `currency` | `string` | `"USD"` | Currency unit for the limit: `CNY`, `EUR`, or `USD`. |
+| `warning_threshold` | `number` | `80` | Percentage of the limit (greater than 0, less than 100) that triggers the warning notification. |
+| `alert_emails` | `set(string)` | _required_ | Email addresses subscribed to the alert SNS topic (at least one). |
+| `enable_actions` | `bool` | `false` | Opt-in toggle to attach a deny-all IAM policy to `action_target_arn` when actual spend reaches 100% of the limit. |
+| `action_target_arn` | `string` | `null` | ARN of the IAM role, user, or group the budget action denies. Required when `enable_actions` is `true`. |
+| `action_execution_role_arn` | `string` | `null` | ARN of the existing IAM role AWS Budgets assumes to run the action. Required when `enable_actions` is `true`. |
+| `tags` | `map(string)` | `{}` | Common tags applied to the budget, SNS topic, and IAM policy. |
+
+| Output | Description |
+| --- | --- |
+| `budget_name` | Name of the monthly cost budget. |
+| `budget_arn` | ARN of the monthly cost budget. |
+| `sns_topic_arn` | ARN of the SNS topic receiving budget notifications. |
+| `deny_policy_arn` | ARN of the deny-all IAM policy attached by the budget action, or `null` when `enable_actions` is `false`. |
+
 ## Local Verification
 
 All verification commands run offline against static HCL without AWS credentials or cloud calls.
@@ -203,6 +243,8 @@ Observed output:
 Success! The configuration is valid.
 ==> Validating modules/aws-config
 Success! The configuration is valid.
+==> Validating modules/budgets
+Success! The configuration is valid.
 ==> Validating modules/github-actions-oidc
 Success! The configuration is valid.
 ==> Validating modules/security-baseline
@@ -211,7 +253,9 @@ Success! The configuration is valid.
 Success! The configuration is valid.
 ==> Validating examples/basic-account
 Success! The configuration is valid.
-All 6 configurations validated successfully.
+==> Validating examples/budgets
+Success! The configuration is valid.
+All 8 configurations validated successfully.
 ```
 
 To run with `terraform` instead of `tofu`:
