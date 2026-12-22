@@ -119,6 +119,17 @@ variable "enable_github_actions_oidc" {
   }
 }
 
+variable "enable_kms" {
+  description = "Enable the kms module (customer-managed KMS key and alias with a least-privilege key policy). Default false because KMS keys incur a monthly charge."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = contains([true, false], var.enable_kms)
+    error_message = "enable_kms must be a boolean."
+  }
+}
+
 # ------------------------------------------------------------------------------
 # AWS Config Module Inputs
 # ------------------------------------------------------------------------------
@@ -574,5 +585,75 @@ variable "github_managed_policy_arns" {
   validation {
     condition     = alltrue([for arn in var.github_managed_policy_arns : can(regex("^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$", arn))])
     error_message = "Every entry in github_managed_policy_arns must be a valid IAM policy ARN."
+  }
+}
+
+# ------------------------------------------------------------------------------
+# KMS Module Inputs
+# ------------------------------------------------------------------------------
+
+variable "kms_alias_suffix" {
+  description = "Suffix appended to '<name_prefix>-' to form the KMS alias name and key Name tag."
+  type        = string
+  default     = "workloads"
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$", var.kms_alias_suffix))
+    error_message = "kms_alias_suffix must be 2-63 characters of lowercase letters, numbers, and hyphens, starting and ending with an alphanumeric character."
+  }
+}
+
+variable "kms_key_administrator_arns" {
+  description = "Set of IAM role or user ARNs allowed to administer the KMS key. Empty by default, which adds no administrator statement to the key policy."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.kms_key_administrator_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_/-]+$", arn))])
+    error_message = "Every entry in kms_key_administrator_arns must be a valid IAM role or user ARN without wildcards."
+  }
+}
+
+variable "kms_key_user_arns" {
+  description = "Set of IAM role or user ARNs allowed to use the KMS key for cryptographic operations. Empty by default, which adds no user statement to the key policy."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.kms_key_user_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_/-]+$", arn))])
+    error_message = "Every entry in kms_key_user_arns must be a valid IAM role or user ARN without wildcards."
+  }
+}
+
+variable "kms_allowed_via_services" {
+  description = "Optional set of AWS service endpoints (for example, 's3.us-east-1.amazonaws.com') through which kms_key_user_arns may use the KMS key."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for service in var.kms_allowed_via_services : can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", service))])
+    error_message = "Every entry in kms_allowed_via_services must be a lowercase AWS service endpoint such as s3.us-east-1.amazonaws.com, without wildcards."
+  }
+}
+
+variable "kms_rotation_period_in_days" {
+  description = "Rotation period in days for the KMS key, whose automatic rotation is always enabled (90-2560)."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = var.kms_rotation_period_in_days >= 90 && var.kms_rotation_period_in_days <= 2560 && floor(var.kms_rotation_period_in_days) == var.kms_rotation_period_in_days
+    error_message = "kms_rotation_period_in_days must be a whole number between 90 and 2560 days."
+  }
+}
+
+variable "kms_is_enabled" {
+  description = "Whether the KMS key is enabled. Set to false to temporarily disable the key without deleting it."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = contains([true, false], var.kms_is_enabled)
+    error_message = "kms_is_enabled must be a boolean."
   }
 }

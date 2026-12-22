@@ -47,3 +47,13 @@ output "github_actions_oidc" {
     allowed_subjects  = module.github_actions_oidc[0].allowed_subjects
   } : null
 }
+
+output "kms" {
+  description = "Outputs from the kms module, or null when enable_kms is false."
+  value = var.enable_kms ? {
+    key_arn    = module.kms[0].key_arn
+    key_id     = module.kms[0].key_id
+    alias_name = module.kms[0].alias_name
+    alias_arn  = module.kms[0].alias_arn
+  } : null
+}

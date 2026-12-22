@@ -6,7 +6,7 @@ Compatible with **OpenTofu >= 1.6.0** and **Terraform >= 1.6.0** with the `hashi
 
 ## What This Baseline Does
 
-Every module is opt-in through a boolean toggle. Core hardening modules default to `true`; ongoing cost-incurring detection services (**GuardDuty** and **Security Hub**) default to `false`.
+Every module is opt-in through a boolean toggle. Core hardening modules default to `true`; ongoing cost-incurring detection services (**GuardDuty** and **Security Hub**) and the customer-managed **KMS** key default to `false`.
 
 | Module | Default | Resources & Controls |
 | --- | --- | --- |
@@ -14,13 +14,14 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 | `modules/security-baseline` | Enabled (`enable_security_baseline = true`) | Account-level `aws_s3_account_public_access_block`, regional `aws_ebs_encryption_by_default` (plus optional custom default KMS key), VPC Flow Logs (`aws_flow_log`) delivered into a KMS-encrypted CloudWatch Log Group with a dedicated IAM role, opt-in `aws_guardduty_detector` (`enable_guardduty = false`), and opt-in AWS Security Hub (`enable_security_hub = false`) subscribing only to **AWS Foundational Security Best Practices v1.0.0** (`enable_default_standards = false`, avoiding the deprecated CIS benchmark). |
 | `modules/ssm-patching` | Enabled (`enable_ssm_patching = true`) | `aws_ssm_patch_baseline`, `aws_ssm_patch_group`, `aws_ssm_maintenance_window`, tag-based `aws_ssm_maintenance_window_target`, `aws_ssm_maintenance_window_task` invoking `AWS-RunPatchBaseline`, and a least-privilege IAM service role scoped to `AWS-RunPatchBaseline` and instances matching the configured tag key/values. |
 | `modules/github-actions-oidc` | Enabled (`enable_github_actions_oidc = true`) | `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com` and a single IAM role whose trust policy restricts `token.actions.githubusercontent.com:aud` to `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` to one validated `owner/repo` input. Org-wide and account-wide wildcards are rejected by variable validation. |
+| `modules/kms` | Disabled (`enable_kms = false`) | `aws_kms_key` with automatic rotation always enabled (`enable_key_rotation = true` is hard-coded) and `aws_kms_alias`. The key policy is built only from `data.aws_iam_policy_document`: an account-root enable statement, an administrator statement for `kms_key_administrator_arns`, and a user statement for `kms_key_user_arns` (decrypt, encrypt, re-encrypt, generate data key, describe) that is optionally narrowed to `kms_allowed_via_services` through `aws:ViaService`. The administrator and user statements are scoped to their exact ARNs with `aws:PrincipalArn` and are omitted when the corresponding list is empty. Wildcard and account-root ARNs are rejected by variable validation. |
 
 ## What This Baseline Does Not Do
 
 - **Does not provision networking or compute**: VPCs, subnets, route tables, and EC2 instances are assumed to exist or be managed elsewhere. Pass existing `vpc_ids` to attach VPC Flow Logs, and tag EC2 instances with the SSM patch tag to enroll them in patching.
 - **Does not configure multi-account AWS Organizations / Control Tower**: Delegated administrators, Organization Trails, Organization Config Aggregators, and SCPs are out of scope.
 - **Does not attach permissions to the GitHub Actions OIDC role by default**: `github_managed_policy_arns` defaults to `[]` so the role starts with zero permissions until you explicitly grant least-privilege policies (and an optional permissions boundary).
-- **Does not enable CloudTrail, IAM Identity Center, or KMS key policies for external workloads**: Pair this baseline with your account's logging and identity modules as needed.
+- **Does not enable CloudTrail or IAM Identity Center**: Pair this baseline with your account's logging and identity modules as needed.
 - **Does not automatically reboot EC2 instances during patching**: `ssm_reboot_option` defaults to `"NoReboot"` so maintenance windows do not cause surprise downtime until you opt into `"RebootIfNeeded"`.
 
 ## Repository Layout
@@ -37,6 +38,7 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 ├── modules/
 │   ├── aws-config/
 │   ├── github-actions-oidc/
+│   ├── kms/
 │   ├── security-baseline/
 │   └── ssm-patching/
 ├── scripts/
@@ -103,6 +105,7 @@ When deploying this baseline across more than one region in the same AWS account
   - **GuardDuty**: Must be enabled in every region you operate in (and ideally all enabled regions to detect unauthorized activity in unused regions).
   - **Security Hub**: Must be enabled per region. This module sets `enable_default_standards = false` and explicitly subscribes only to `aws-foundational-security-best-practices/v/1.0.0`. Security Hub controls require AWS Config to be enabled in the same region.
   - **SSM Patch Manager**: Patch baselines, maintenance windows, and tag targets are regional. Ensure target EC2 instances run the SSM Agent and have an instance profile with `AmazonSSMManagedInstanceCore`.
+  - **KMS key and alias**: Regional. When `enable_kms` is `true`, each target region gets its own customer-managed key and alias (the same alias name, separate keys).
 
 ## Root Module Variables
 
@@ -120,6 +123,7 @@ When deploying this baseline across more than one region in the same AWS account
 | `enable_security_hub` | `bool` | `false` | Opt-in toggle for AWS Security Hub (AWS Foundational Security Best Practices) inside `security-baseline` (incurs AWS charges). |
 | `enable_ssm_patching` | `bool` | `true` | Enable the `ssm-patching` module. |
 | `enable_github_actions_oidc` | `bool` | `true` | Enable the `github-actions-oidc` module. |
+| `enable_kms` | `bool` | `false` | Enable the `kms` module (customer-managed KMS key with a least-privilege key policy). |
 
 ### AWS Config Variables
 
@@ -178,6 +182,17 @@ When deploying this baseline across more than one region in the same AWS account
 | `github_permissions_boundary_arn` | `string` | `null` | Optional IAM permissions boundary policy ARN for the OIDC role. |
 | `github_managed_policy_arns` | `set(string)` | `[]` | Optional set of IAM managed policy ARNs attached to the OIDC role. |
 
+### KMS Variables
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `kms_alias_suffix` | `string` | `"workloads"` | Suffix appended to `<name_prefix>-` to form the KMS alias name and key `Name` tag. |
+| `kms_key_administrator_arns` | `set(string)` | `[]` | IAM role or user ARNs allowed to administer the key. Adds no administrator statement to the key policy when empty. |
+| `kms_key_user_arns` | `set(string)` | `[]` | IAM role or user ARNs allowed to use the key for cryptographic operations. Adds no user statement to the key policy when empty. |
+| `kms_allowed_via_services` | `set(string)` | `[]` | Optional AWS service endpoints (for example, `s3.us-east-1.amazonaws.com`) through which `kms_key_user_arns` may use the key. |
+| `kms_rotation_period_in_days` | `number` | `365` | Key rotation period in days (90-2560). Rotation is always enabled. |
+| `kms_is_enabled` | `bool` | `true` | Whether the key is enabled. Set `false` to temporarily disable the key without deleting it. |
+
 ## Local Verification
 
 All verification commands run offline against static HCL without AWS credentials or cloud calls.
@@ -205,13 +220,15 @@ Success! The configuration is valid.
 Success! The configuration is valid.
 ==> Validating modules/github-actions-oidc
 Success! The configuration is valid.
+==> Validating modules/kms
+Success! The configuration is valid.
 ==> Validating modules/security-baseline
 Success! The configuration is valid.
 ==> Validating modules/ssm-patching
 Success! The configuration is valid.
 ==> Validating examples/basic-account
 Success! The configuration is valid.
-All 6 configurations validated successfully.
+All 7 configurations validated successfully.
 ```
 
 To run with `terraform` instead of `tofu`:
