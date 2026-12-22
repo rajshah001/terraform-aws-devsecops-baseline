@@ -195,7 +195,7 @@ module "budgets" {
 }
 ```
 
-Notifications are sent when **actual** spend exceeds `warning_threshold`% (warning) and 100% (critical) of `monthly_limit`. Each address in `alert_emails` receives an SNS confirmation email and must confirm the subscription before alerts are delivered.
+Notifications are sent when **actual** spend exceeds `warning_threshold`% (warning) and 100% (critical) of `monthly_limit`. Each address in `alert_emails` receives an SNS confirmation email and must confirm the subscription before alerts are delivered. The topic is not encrypted with a customer-managed KMS key: AWS Budgets can only publish to an encrypted topic when that key's policy also grants it access, and budget notifications carry no secrets.
 
 Set `enable_actions = true` (with `action_target_arn` and `action_execution_role_arn`) to enforce the budget instead of only alerting: once actual spend reaches 100%, AWS Budgets automatically attaches a module-created deny-all IAM policy to the target IAM role, user, or group, which then loses all access until another principal detaches the policy. The execution role is not created by the module; it must trust `budgets.amazonaws.com` and allow AWS Budgets to attach and detach the policy on the target and to call the AWS Budgets actions API (see [Configuring budget actions](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-controls.html)).
 

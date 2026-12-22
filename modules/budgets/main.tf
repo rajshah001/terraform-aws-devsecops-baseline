@@ -16,6 +16,9 @@ locals {
 # SNS Topic for Budget Notifications
 # ------------------------------------------------------------------------------
 
+# No customer-managed key: AWS Budgets can only publish to an encrypted topic when the key
+# policy also grants it access, and budget notifications carry no secrets.
+# trivy:ignore:AWS-0095
 resource "aws_sns_topic" "budget_alerts" {
   name = local.topic_name
 
