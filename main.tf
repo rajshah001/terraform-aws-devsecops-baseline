@@ -74,3 +74,19 @@ module "github_actions_oidc" {
   managed_policy_arns        = var.github_managed_policy_arns
   tags                       = var.tags
 }
+
+module "kms" {
+  count = var.enable_kms ? 1 : 0
+
+  source = "./modules/kms"
+
+  name_prefix             = var.name_prefix
+  alias_suffix            = var.kms_alias_suffix
+  key_administrator_arns  = var.kms_key_administrator_arns
+  key_user_arns           = var.kms_key_user_arns
+  allowed_via_services    = var.kms_allowed_via_services
+  rotation_period_in_days = var.kms_rotation_period_in_days
+  deletion_window_in_days = var.kms_deletion_window_in_days
+  is_enabled              = var.kms_is_enabled
+  tags                    = var.tags
+}
