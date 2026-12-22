@@ -88,6 +88,8 @@ module "devsecops_baseline" {
 
 Each module under `modules/` can also be called independently (for example, `source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/github-actions-oidc?ref=v1.0.0"`).
 
+For the cross-account hop (GitHub Actions OIDC role in a deploy account → hop role → target-account role with an `ExternalId`), see [`examples/multi-account-oidc/`](examples/multi-account-oidc/).
+
 ## Module Ownership & Scope Notes
 
 When deploying this baseline across more than one region in the same AWS account, separate account-level singletons from regional resources:
