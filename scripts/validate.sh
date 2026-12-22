@@ -51,6 +51,7 @@ for dir in "${targets[@]}"; do
   echo "==> Validating ${label}"
   "${TF_BIN}" -chdir="${dir}" init -backend=false -input=false -no-color >/dev/null
   "${TF_BIN}" -chdir="${dir}" validate -no-color
+  "${TF_BIN}" -chdir="${dir}" test -no-color
 done
 
 echo "All ${#targets[@]} configurations validated successfully."
