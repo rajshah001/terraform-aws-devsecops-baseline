@@ -37,6 +37,7 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 ├── modules/
 │   ├── aws-config/
 │   ├── github-actions-oidc/
+│   ├── iam-password-policy/
 │   ├── security-baseline/
 │   └── ssm-patching/
 ├── scripts/
@@ -87,6 +88,50 @@ module "devsecops_baseline" {
 ### Using Individual Submodules
 
 Each module under `modules/` can also be called independently (for example, `source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/github-actions-oidc?ref=v1.0.0"`).
+
+## IAM Password Policy Module
+
+`modules/iam-password-policy` manages the account-level `aws_iam_account_password_policy`, aligned to the CIS AWS Foundations Benchmark password-policy controls: minimum length 14, every character class required, 90-day expiry, and no reuse of the last 24 passwords. It is a standalone submodule that is not wired into the root module toggles; call it directly, for example `source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/iam-password-policy?ref=v1.0.0"`.
+
+### Inputs
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `minimum_password_length` | `number` | `14` | Minimum IAM user password length. Whole number between 8 and 128 (AWS limits). |
+| `require_symbols` | `bool` | `true` | Whether passwords must contain at least one symbol. |
+| `require_numbers` | `bool` | `true` | Whether passwords must contain at least one number. |
+| `require_uppercase_characters` | `bool` | `true` | Whether passwords must contain at least one uppercase character. |
+| `require_lowercase_characters` | `bool` | `true` | Whether passwords must contain at least one lowercase character. |
+| `allow_users_to_change_password` | `bool` | `true` | Whether IAM users may change their own password. |
+| `expire_passwords` | `bool` | `true` | Whether passwords expire. When `false`, `max_password_age` is ignored and planned as `0` (no expiration). |
+| `hard_expiry` | `bool` | `false` | Whether IAM users are blocked from changing their own password after it expires. |
+| `max_password_age` | `number` | `90` | Days before expiry when `expire_passwords` is `true`. Whole number between 1 and 90 (CIS); AWS allows at most 1095 when expiry is disabled. |
+| `password_reuse_prevention` | `number` | `24` | Number of previous passwords that cannot be reused. Whole number between 1 and 24 (AWS limits). |
+
+### Outputs
+
+| Name | Description |
+| --- | --- |
+| `password_policy` | Object mirroring the effective `aws_iam_account_password_policy` attributes: `minimum_password_length`, `require_symbols`, `require_numbers`, `require_uppercase_characters`, `require_lowercase_characters`, `allow_users_to_change_password`, `hard_expiry`, `max_password_age`, `password_reuse_prevention`. |
+
+### Tests
+
+`tests/iam-password-policy.tftest.hcl` runs entirely offline against a `mock_provider "aws"` block — no AWS credentials and no AWS API calls. It asserts the planned policy equals the inputs, checks the CIS defaults, and verifies that invalid values (length below 8, reuse prevention of 0, expiry above 90, values beyond AWS limits, fractional numbers) are rejected by variable validation:
+
+```bash
+cd modules/iam-password-policy
+tofu init -backend=false
+tofu validate
+tofu test
+```
+
+Observed output:
+
+```text
+tests/iam-password-policy.tftest.hcl... pass
+...
+Success! 10 passed, 0 failed.
+```
 
 ## Module Ownership & Scope Notes
 
@@ -205,13 +250,15 @@ Success! The configuration is valid.
 Success! The configuration is valid.
 ==> Validating modules/github-actions-oidc
 Success! The configuration is valid.
+==> Validating modules/iam-password-policy
+Success! The configuration is valid.
 ==> Validating modules/security-baseline
 Success! The configuration is valid.
 ==> Validating modules/ssm-patching
 Success! The configuration is valid.
 ==> Validating examples/basic-account
 Success! The configuration is valid.
-All 6 configurations validated successfully.
+All 7 configurations validated successfully.
 ```
 
 To run with `terraform` instead of `tofu`:
