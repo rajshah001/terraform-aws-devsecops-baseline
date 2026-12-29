@@ -52,14 +52,14 @@ GitHub can only federate directly into one AWS account per role, so the common p
 managed_policy_arns = ["arn:aws:iam::111111111111:policy/github-actions-deploy-chaining"]
 ```
 
-**2. Target account (222222222222).** Create a deployment role whose trust policy names the identity-account federation role, optionally tightened with an `aws:PrincipalOrgID` condition:
+**2. Target account (222222222222).** Create a deployment role whose trust policy names the identity-account federation role, optionally tightened with an `aws:PrincipalOrgID` condition. `sts:TagSession` is required because the chained workflow step below passes session tags by default:
 
 ```hcl
 data "aws_iam_policy_document" "github_deployment_trust" {
   statement {
     sid     = "AllowGitHubActionsFederationRole"
     effect  = "Allow"
-    actions = ["sts:AssumeRole"]
+    actions = ["sts:AssumeRole", "sts:TagSession"]
 
     principals {
       type        = "AWS"
@@ -101,7 +101,7 @@ steps:
       role-chaining: true
 ```
 
-Chained sessions are capped by the target role's `max_session_duration` (and `role-chaining` uses the federation role's duration), so keep both at 3600 unless a longer session is justified.
+Role chaining caps the `sts:AssumeRole` session at one hour regardless of the target role's `max_session_duration`, so leave the second step's `role-duration-seconds` at the action default (3600).
 
 ## Inputs
 
