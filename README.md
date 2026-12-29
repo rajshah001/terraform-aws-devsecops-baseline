@@ -13,13 +13,14 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 | `modules/aws-config` | Enabled (`enable_aws_config = true`) | `aws_config_configuration_recorder` recording all supported resource types, `aws_config_configuration_recorder_status`, `aws_config_delivery_channel`, least-privilege IAM role, and a versioned, KMS-encrypted (key rotation enabled), public-access-blocked S3 bucket with a TLS-enforcing bucket policy scoped to `config.amazonaws.com` and `aws:SourceAccount`. |
 | `modules/security-baseline` | Enabled (`enable_security_baseline = true`) | Account-level `aws_s3_account_public_access_block`, regional `aws_ebs_encryption_by_default` (plus optional custom default KMS key), VPC Flow Logs (`aws_flow_log`) delivered into a KMS-encrypted CloudWatch Log Group with a dedicated IAM role, opt-in `aws_guardduty_detector` (`enable_guardduty = false`), and opt-in AWS Security Hub (`enable_security_hub = false`) subscribing only to **AWS Foundational Security Best Practices v1.0.0** (`enable_default_standards = false`, avoiding the deprecated CIS benchmark). |
 | `modules/ssm-patching` | Enabled (`enable_ssm_patching = true`) | `aws_ssm_patch_baseline`, `aws_ssm_patch_group`, `aws_ssm_maintenance_window`, tag-based `aws_ssm_maintenance_window_target`, `aws_ssm_maintenance_window_task` invoking `AWS-RunPatchBaseline`, and a least-privilege IAM service role scoped to `AWS-RunPatchBaseline` and instances matching the configured tag key/values. |
-| `modules/github-actions-oidc` | Enabled (`enable_github_actions_oidc = true`) | `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com` and a single IAM role whose trust policy restricts `token.actions.githubusercontent.com:aud` to `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` to one validated `owner/repo` input. Org-wide and account-wide wildcards are rejected by variable validation. |
+| `modules/github-actions-oidc` | Enabled (`enable_github_actions_oidc = true`) | `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com` and a single IAM role whose trust policy restricts `token.actions.githubusercontent.com:aud` to `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` to one validated `owner/repo` input. Org-wide and account-wide wildcards are rejected by variable validation, and wildcard subject suffixes require the explicit `github_allow_wildcard_subjects = true` opt-in. |
 
 ## What This Baseline Does Not Do
 
 - **Does not provision networking or compute**: VPCs, subnets, route tables, and EC2 instances are assumed to exist or be managed elsewhere. Pass existing `vpc_ids` to attach VPC Flow Logs, and tag EC2 instances with the SSM patch tag to enroll them in patching.
 - **Does not configure multi-account AWS Organizations / Control Tower**: Delegated administrators, Organization Trails, Organization Config Aggregators, and SCPs are out of scope.
 - **Does not attach permissions to the GitHub Actions OIDC role by default**: `github_managed_policy_arns` defaults to `[]` so the role starts with zero permissions until you explicitly grant least-privilege policies (and an optional permissions boundary).
+- **Does not allow wildcard GitHub OIDC subjects by default**: `github_allowed_sub_suffixes` entries containing `*` or `?` require the explicit `github_allow_wildcard_subjects = true` opt-in, and even then remain scoped to the single configured repository. Org-wide (`repo:org/*`) and account-wide subjects are rejected outright.
 - **Does not enable CloudTrail, IAM Identity Center, or KMS key policies for external workloads**: Pair this baseline with your account's logging and identity modules as needed.
 - **Does not automatically reboot EC2 instances during patching**: `ssm_reboot_option` defaults to `"NoReboot"` so maintenance windows do not cause surprise downtime until you opt into `"RebootIfNeeded"`.
 
@@ -171,6 +172,7 @@ When deploying this baseline across more than one region in the same AWS account
 | --- | --- | --- | --- |
 | `github_repository` | `string` | `null` | Single GitHub repository in exact `owner/repo` format allowed to assume the OIDC role. Required when `enable_github_actions_oidc` is `true`; wildcards are rejected. |
 | `github_allowed_sub_suffixes` | `list(string)` | `["ref:refs/heads/main"]` | Subject claim suffixes appended after `repo:<owner>/<repo>:`. |
+| `github_allow_wildcard_subjects` | `bool` | `false` | Explicit opt-in required for `*`/`?` wildcard characters in `github_allowed_sub_suffixes`. Wildcards stay scoped to the single configured repository. |
 | `github_create_oidc_provider` | `bool` | `true` | Create the account-level OIDC provider for `token.actions.githubusercontent.com`. |
 | `github_existing_oidc_provider_arn` | `string` | `null` | Existing OIDC provider ARN required when `github_create_oidc_provider` is `false`. |
 | `github_role_name` | `string` | `null` | Optional explicit IAM role name. Defaults to `<name_prefix>-github-actions-oidc`. |
@@ -220,7 +222,35 @@ To run with `terraform` instead of `tofu`:
 TF_BIN=terraform ./scripts/validate.sh
 ```
 
-### 3. Static Misconfiguration Scan (Trivy)
+### 3. Module Tests (OpenTofu)
+
+`tests/github_oidc.tftest.hcl` in the `github-actions-oidc` module plans against a mocked AWS provider (`mock_provider "aws"`), so the suite runs offline without credentials. It asserts happy-path outputs (default and multi-suffix subjects, provider reuse) and `expect_failures` for account-wide and org-wide repository wildcards, wildcard subjects without the explicit `github_allow_wildcard_subjects = true` opt-in, malformed subject suffixes, out-of-range session durations, and invalid permissions boundary ARNs:
+
+```bash
+tofu -chdir=modules/github-actions-oidc init -backend=false -input=false
+tofu -chdir=modules/github-actions-oidc test
+```
+
+Observed output:
+
+```text
+tests/github_oidc.tftest.hcl... pass
+  run "create_provider_and_role_with_default_subject"... pass
+  run "supports_environment_and_pull_request_subjects"... pass
+  run "reuses_existing_oidc_provider_arn"... pass
+  run "rejects_account_wide_repository_wildcard"... pass
+  run "rejects_org_wide_repository_wildcard"... pass
+  run "rejects_bare_star_subject_without_explicit_opt_in"... pass
+  run "rejects_branch_wildcard_subject_without_explicit_opt_in"... pass
+  run "allows_opted_in_wildcard_subject_still_scoped_to_repository"... pass
+  run "rejects_malformed_subject_suffix"... pass
+  run "rejects_out_of_range_max_session_duration"... pass
+  run "rejects_invalid_permissions_boundary_arn"... pass
+
+Success! 11 passed, 0 failed.
+```
+
+### 4. Static Misconfiguration Scan (Trivy)
 
 ```bash
 trivy fs --scanners misconfig --severity HIGH,CRITICAL --exit-code 1 .
@@ -240,7 +270,7 @@ Report Summary
 └────────────────────────────┴───────────┴───────────────────┘
 ```
 
-### 4. Working Tree Hygiene
+### 5. Working Tree Hygiene
 
 ```bash
 git status --porcelain
