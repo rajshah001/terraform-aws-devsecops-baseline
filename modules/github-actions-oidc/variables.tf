@@ -37,7 +37,18 @@ variable "allowed_sub_suffixes" {
         can(regex("^(ref:refs/(heads|tags)/[A-Za-z0-9._/*-]+|environment:[A-Za-z0-9._ -]+|pull_request|\\*)$", s))
       ])
     )
-    error_message = "Each allowed_sub_suffixes entry must be a valid GitHub OIDC subject suffix (ref:refs/heads/..., ref:refs/tags/..., environment:..., pull_request, or * scoped inside the single repository)."
+    error_message = "Each allowed_sub_suffixes entry must be a valid GitHub OIDC subject suffix (ref:refs/heads/..., ref:refs/tags/..., environment:..., pull_request, or * scoped inside the single repository); wildcard entries additionally require allow_wildcard_subjects = true."
+  }
+}
+
+variable "allow_wildcard_subjects" {
+  description = "Explicit opt-in required to use '*' or '?' wildcard characters inside allowed_sub_suffixes (for example the repository-wide '*' or 'ref:refs/heads/*'). Wildcards never widen scope beyond the single configured github_repository; org-wide and account-wide subjects are rejected outright."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = contains([true, false], var.allow_wildcard_subjects)
+    error_message = "allow_wildcard_subjects must be a boolean."
   }
 }
 

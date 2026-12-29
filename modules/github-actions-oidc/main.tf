@@ -75,6 +75,11 @@ resource "aws_iam_role" "github_actions" {
       condition     = var.create_oidc_provider || var.existing_oidc_provider_arn != null
       error_message = "existing_oidc_provider_arn must be provided when create_oidc_provider is false."
     }
+
+    precondition {
+      condition     = var.allow_wildcard_subjects || !local.has_wildcard_subject
+      error_message = "Wildcard subject suffixes (for example the repository-wide '*' or 'ref:refs/heads/*') require allow_wildcard_subjects = true. Keep the default posture of rejecting wildcard GitHub OIDC subjects; wildcards remain scoped to the single configured github_repository."
+    }
   }
 }
 

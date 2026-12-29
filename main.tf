@@ -66,6 +66,7 @@ module "github_actions_oidc" {
   name_prefix                = var.name_prefix
   github_repository          = var.github_repository
   allowed_sub_suffixes       = var.github_allowed_sub_suffixes
+  allow_wildcard_subjects    = var.github_allow_wildcard_subjects
   create_oidc_provider       = var.github_create_oidc_provider
   existing_oidc_provider_arn = var.github_existing_oidc_provider_arn
   role_name                  = var.github_role_name
