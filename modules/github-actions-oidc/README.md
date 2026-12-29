@@ -17,7 +17,7 @@ Keyless GitHub Actions to AWS federation: creates (or reuses) the `https://token
 module "github_actions_oidc" {
   source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/github-actions-oidc?ref=v1.0.0"
 
-  name_prefix         = "acme-prod"
+  name_prefix          = "acme-prod"
   github_repository    = "example-org/example-infrastructure"
   allowed_sub_suffixes = ["ref:refs/heads/main"]
 }
@@ -81,7 +81,7 @@ resource "aws_iam_role" "github_deployment" {
 }
 ```
 
-**3. GitHub Actions workflow.** Request the OIDC token and assume the target-account role, enabling `role-chaining` when the workflow may outlive the federation session:
+**3. GitHub Actions workflow.** Two steps are needed: the first assumes the federation role via OIDC, and the second chains into the target-account role. `role-chaining: true` makes the action skip OIDC and call `sts:AssumeRole` with the credentials already in the environment, so it cannot be the only step:
 
 ```yaml
 permissions:
@@ -89,7 +89,12 @@ permissions:
   contents: read
 
 steps:
-  - uses: aws-actions/configure-aws-credentials@v4 # pin by commit SHA in production
+  - uses: aws-actions/configure-aws-credentials@v4 # pin both steps by commit SHA in production
+    with:
+      role-to-assume: arn:aws:iam::111111111111:role/acme-prod-github-actions-oidc
+      aws-region: us-east-1
+
+  - uses: aws-actions/configure-aws-credentials@v4
     with:
       role-to-assume: arn:aws:iam::222222222222:role/github-actions-deploy
       aws-region: us-east-1
