@@ -511,6 +511,17 @@ variable "github_allowed_sub_suffixes" {
   }
 }
 
+variable "github_allow_wildcard_subjects" {
+  description = "Explicit opt-in required to use '*' or '?' wildcard characters inside github_allowed_sub_suffixes. Wildcards never widen scope beyond the single configured github_repository; org-wide and account-wide subjects are rejected outright."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = contains([true, false], var.github_allow_wildcard_subjects)
+    error_message = "github_allow_wildcard_subjects must be a boolean."
+  }
+}
+
 variable "github_create_oidc_provider" {
   description = "Whether to create the account-level GitHub Actions OIDC identity provider."
   type        = bool
