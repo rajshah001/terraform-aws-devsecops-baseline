@@ -6,7 +6,7 @@ Compatible with **OpenTofu >= 1.6.0** and **Terraform >= 1.6.0** with the `hashi
 
 ## What This Baseline Does
 
-Every module is opt-in through a boolean toggle. Core hardening modules default to `true`; ongoing cost-incurring detection services (**GuardDuty** and **Security Hub**) default to `false`.
+Every module wired into the root module is opt-in through a boolean toggle. Core hardening modules default to `true`; ongoing cost-incurring detection services (**GuardDuty** and **Security Hub**) default to `false`. `modules/github-oidc-deploy` is not wired into the root module: call it directly, once per AWS account and environment.
 
 | Module | Default | Resources & Controls |
 | --- | --- | --- |
@@ -14,11 +14,12 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 | `modules/security-baseline` | Enabled (`enable_security_baseline = true`) | Account-level `aws_s3_account_public_access_block`, regional `aws_ebs_encryption_by_default` (plus optional custom default KMS key), VPC Flow Logs (`aws_flow_log`) delivered into a KMS-encrypted CloudWatch Log Group with a dedicated IAM role, opt-in `aws_guardduty_detector` (`enable_guardduty = false`), and opt-in AWS Security Hub (`enable_security_hub = false`) subscribing only to **AWS Foundational Security Best Practices v1.0.0** (`enable_default_standards = false`, avoiding the deprecated CIS benchmark). |
 | `modules/ssm-patching` | Enabled (`enable_ssm_patching = true`) | `aws_ssm_patch_baseline`, `aws_ssm_patch_group`, `aws_ssm_maintenance_window`, tag-based `aws_ssm_maintenance_window_target`, `aws_ssm_maintenance_window_task` invoking `AWS-RunPatchBaseline`, and a least-privilege IAM service role scoped to `AWS-RunPatchBaseline` and instances matching the configured tag key/values. |
 | `modules/github-actions-oidc` | Enabled (`enable_github_actions_oidc = true`) | `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com` and a single IAM role whose trust policy restricts `token.actions.githubusercontent.com:aud` to `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` to one validated `owner/repo` input. Org-wide and account-wide wildcards are rejected by variable validation. |
+| `modules/github-oidc-deploy` | Not wired into the root module (call directly, once per AWS account and environment) | Optional `aws_iam_openid_connect_provider` and two IAM roles with exact-match trust policies (`StringEquals` on `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com` and on `sub`). A read-only **plan** role trusts only `repo:<owner>/<repo>:ref:refs/heads/<branch>` subjects for the listed protected branches and defaults to `ReadOnlyAccess`; an **apply** role trusts only `repo:<owner>/<repo>:environment:<apply_environment>` and starts with zero permissions, so writes require a job that references the GitHub Environment. Wildcard repositories, branches, and environments are rejected by variable validation. Both roles accept an optional `permissions_boundary_arn` and a configurable `max_session_duration`. It complements `modules/github-actions-oidc`, whose single role grants the same permissions to every allowed subject, by separating read-only plan credentials from environment-gated apply credentials; the two modules create distinct role names (`<name_prefix>-github-actions-oidc` versus `<name_prefix>-github-oidc-plan` and `<name_prefix>-github-oidc-apply`), and only one of them may own the account-level OIDC provider. |
 
 ## What This Baseline Does Not Do
 
 - **Does not provision networking or compute**: VPCs, subnets, route tables, and EC2 instances are assumed to exist or be managed elsewhere. Pass existing `vpc_ids` to attach VPC Flow Logs, and tag EC2 instances with the SSM patch tag to enroll them in patching.
-- **Does not configure multi-account AWS Organizations / Control Tower**: Delegated administrators, Organization Trails, Organization Config Aggregators, and SCPs are out of scope.
+- **Does not configure multi-account AWS Organizations / Control Tower**: Delegated administrators, Organization Trails, Organization Config Aggregators, and SCPs are out of scope. `examples/multi-account-oidc/` only creates GitHub Actions OIDC deploy roles in accounts that already exist.
 - **Does not attach permissions to the GitHub Actions OIDC role by default**: `github_managed_policy_arns` defaults to `[]` so the role starts with zero permissions until you explicitly grant least-privilege policies (and an optional permissions boundary).
 - **Does not enable CloudTrail, IAM Identity Center, or KMS key policies for external workloads**: Pair this baseline with your account's logging and identity modules as needed.
 - **Does not automatically reboot EC2 instances during patching**: `ssm_reboot_option` defaults to `"NoReboot"` so maintenance windows do not cause surprise downtime until you opt into `"RebootIfNeeded"`.
@@ -33,10 +34,13 @@ Every module is opt-in through a boolean toggle. Core hardening modules default 
 ├── variables.tf
 ├── versions.tf
 ├── examples/
-│   └── basic-account/
+│   ├── basic-account/
+│   └── multi-account-oidc/
 ├── modules/
 │   ├── aws-config/
 │   ├── github-actions-oidc/
+│   ├── github-oidc-deploy/
+│   │   └── tests/
 │   ├── security-baseline/
 │   └── ssm-patching/
 ├── scripts/
@@ -87,6 +91,30 @@ module "devsecops_baseline" {
 ### Using Individual Submodules
 
 Each module under `modules/` can also be called independently (for example, `source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/github-actions-oidc?ref=v1.0.0"`).
+
+### Multi-Account GitHub Actions OIDC Deploy Roles
+
+See [`examples/multi-account-oidc/`](examples/multi-account-oidc/) for a complete runnable configuration. It defines one aliased `aws` provider per AWS account (`aws.dev`, `aws.staging`, `aws.prod`) and calls `modules/github-oidc-deploy` in each, so the same repository obtains separate plan and apply roles per account and no credential issued in one account is valid in another. Each account gets its own OIDC provider, a distinct `name_prefix`, its own `apply_environment` GitHub Environment, and managed policies scoped to that environment. Production additionally sets `permissions_boundary_arn`.
+
+```hcl
+module "prod_deploy" {
+  source = "git::https://github.com/rajshah001/terraform-aws-devsecops-baseline.git//modules/github-oidc-deploy?ref=v1.0.0"
+
+  providers = {
+    aws = aws.prod
+  }
+
+  name_prefix              = "acme-prod"
+  github_repository        = "example-org/example-infrastructure"
+  apply_environment        = "production"
+  permissions_boundary_arn = "arn:aws:iam::333333333333:policy/terraform-deploy-boundary"
+
+  plan_managed_policy_arns  = ["arn:aws:iam::333333333333:policy/terraform-plan-readonly"]
+  apply_managed_policy_arns = ["arn:aws:iam::333333333333:policy/terraform-apply-prod"]
+}
+```
+
+The example assumes the three AWS accounts already exist and that the operator can assume a deployment role in each; it does not create accounts or configure AWS Organizations. Protect each `apply_environment` in GitHub with required reviewers or a wait timer, because any job that references the Environment can request the apply role.
 
 ## Module Ownership & Scope Notes
 
@@ -205,13 +233,17 @@ Success! The configuration is valid.
 Success! The configuration is valid.
 ==> Validating modules/github-actions-oidc
 Success! The configuration is valid.
+==> Validating modules/github-oidc-deploy
+Success! The configuration is valid.
 ==> Validating modules/security-baseline
 Success! The configuration is valid.
 ==> Validating modules/ssm-patching
 Success! The configuration is valid.
 ==> Validating examples/basic-account
 Success! The configuration is valid.
-All 6 configurations validated successfully.
+==> Validating examples/multi-account-oidc
+Success! The configuration is valid.
+All 8 configurations validated successfully.
 ```
 
 To run with `terraform` instead of `tofu`:
@@ -220,7 +252,25 @@ To run with `terraform` instead of `tofu`:
 TF_BIN=terraform ./scripts/validate.sh
 ```
 
-### 3. Static Misconfiguration Scan (Trivy)
+### 3. Offline Module Tests
+
+`modules/github-oidc-deploy` ships mock-provider tests that need no AWS credentials. They assert the exact trust policies each role emits and that wildcard repositories, branches, and environments fail variable validation:
+
+```bash
+tofu -chdir=modules/github-oidc-deploy init -backend=false
+tofu -chdir=modules/github-oidc-deploy test
+rm -rf modules/github-oidc-deploy/.terraform modules/github-oidc-deploy/.terraform.lock.hcl
+```
+
+The last line removes the `.terraform` directory and lock file that `init` creates, restoring a clean working tree.
+
+Observed output:
+
+```text
+Success! 25 passed, 0 failed.
+```
+
+### 4. Static Misconfiguration Scan (Trivy)
 
 ```bash
 trivy fs --scanners misconfig --severity HIGH,CRITICAL --exit-code 1 .
@@ -231,16 +281,18 @@ Observed output:
 ```text
 Report Summary
 
-┌────────────────────────────┬───────────┬───────────────────┐
-│           Target           │   Type    │ Misconfigurations │
-├────────────────────────────┼───────────┼───────────────────┤
-│ examples/basic-account     │ terraform │         0         │
-├────────────────────────────┼───────────┼───────────────────┤
-│ modules/aws-config/main.tf │ terraform │         0         │
-└────────────────────────────┴───────────┴───────────────────┘
+┌─────────────────────────────┬───────────┬───────────────────┐
+│           Target            │   Type    │ Misconfigurations │
+├─────────────────────────────┼───────────┼───────────────────┤
+│ examples/basic-account      │ terraform │         0         │
+├─────────────────────────────┼───────────┼───────────────────┤
+│ examples/multi-account-oidc │ terraform │         0         │
+├─────────────────────────────┼───────────┼───────────────────┤
+│ modules/aws-config/main.tf  │ terraform │         0         │
+└─────────────────────────────┴───────────┴───────────────────┘
 ```
 
-### 4. Working Tree Hygiene
+### 5. Working Tree Hygiene
 
 ```bash
 git status --porcelain
